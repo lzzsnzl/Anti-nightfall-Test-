@@ -1,0 +1,156 @@
+local env = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(env.__AntiNightfallCleanup) == "function" then pcall(env.__AntiNightfallCleanup) end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local LocalPlayer = Players.LocalPlayer
+
+local alive, conns, restores = true, {}, {}
+local HIDDEN = { HumanoidRootPart = true, QueryHitbox = true, CollisionHitbox = true }
+local ZERO_COLOR = Color3.new(0, 0, 0)
+local savedLight = {
+    ClockTime = Lighting.ClockTime ~= 0 and Lighting.ClockTime or 14,
+    Brightness = math.max(Lighting.Brightness, 1.5),
+    Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    ColorShift_Top = Lighting.ColorShift_Top,
+    ColorShift_Bottom = Lighting.ColorShift_Bottom,
+}
+
+local function setField(t, k, v)
+    local frozen = typeof(table.isfrozen) == "function" and table.isfrozen(t)
+    if frozen and typeof(setreadonly) == "function" then pcall(setreadonly, t, false) end
+    t[k] = v
+    if frozen and typeof(setreadonly) == "function" then pcall(setreadonly, t, true) end
+end
+
+local function unhideInst(inst)
+    pcall(CollectionService.RemoveTag, CollectionService, inst, "HiddenInNightfall")
+    if inst:IsA("BasePart") and not HIDDEN[inst.Name] then
+        inst.LocalTransparencyModifier = 0
+    end
+end
+
+pcall(function()
+    local stalker = ReplicatedStorage:FindFirstChild("Assets")
+    stalker = stalker and stalker:FindFirstChild("Killers")
+    stalker = stalker and stalker:FindFirstChild("Stalker")
+    if not stalker then return end
+
+    local cfgMod = stalker:FindFirstChild("Config")
+    if cfgMod and cfgMod:IsA("ModuleScript") then
+        local ok, c = pcall(require, cfgMod)
+        if ok and type(c) == "table" then
+            local orig = c.DARKNESS_ENABLED
+            setField(c, "DARKNESS_ENABLED", false)
+            restores[#restores + 1] = function() setField(c, "DARKNESS_ENABLED", orig) end
+        end
+    end
+
+    local behMod = stalker:FindFirstChild("Behavior")
+    if behMod and behMod:IsA("ModuleScript") then
+        local ok, b = pcall(require, behMod)
+        if ok and type(b) == "table" and type(b.Clients) == "table" then
+            for _, name in ipairs({ "NightfallCast", "NightfallReached" }) do
+                local orig = b.Clients[name]
+                if type(orig) == "function" then
+                    local wrap = function(...)
+                        if alive then return end
+                        return orig(...)
+                    end
+                    local hooked = false
+                    if typeof(hookfunction) == "function" then
+                        local okH, old = pcall(hookfunction, orig, wrap)
+                        if okH and type(old) == "function" then
+                            orig, hooked = old, true
+                            restores[#restores + 1] = function() pcall(hookfunction, b.Clients[name], old) end
+                        end
+                    end
+                    if not hooked then
+                        setField(b.Clients, name, wrap)
+                        restores[#restores + 1] = function() setField(b.Clients, name, orig) end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+conns[#conns + 1] = CollectionService:GetInstanceAddedSignal("HiddenInNightfall"):Connect(function(inst)
+    if alive then task.defer(unhideInst, inst) end
+end)
+
+local last = 0
+conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+    if not alive then return end
+    local now = os.clock()
+    if now - last < 0.1 then return end
+    last = now
+
+    for _, inst in ipairs(CollectionService:GetTagged("HiddenInNightfall")) do
+        unhideInst(inst)
+    end
+
+    local cam = Workspace.CurrentCamera
+    for _, root in ipairs({ Workspace, cam }) do
+        if root then
+            for _, ch in ipairs(root:GetChildren()) do
+                local n = ch.Name:lower()
+                if n == "invertedball" or n:find("nightfall", 1, true) then
+                    if ch:IsA("BasePart") then
+                        ch.Transparency, ch.LocalTransparencyModifier = 1, 1
+                    else
+                        pcall(ch.Destroy, ch)
+                    end
+                end
+            end
+        end
+    end
+
+    for _, fx in ipairs(Lighting:GetChildren()) do
+        if fx:IsA("ColorCorrectionEffect") and fx.Enabled then
+            local n = fx.Name:lower()
+            if n:find("nightfall", 1, true) or n:find("stalker", 1, true) or n:find("darkness", 1, true) or (fx.Saturation <= -0.8 and fx.Brightness <= -0.5) then
+                fx.Enabled = false
+            end
+        end
+    end
+
+    if Lighting.ClockTime == 0 and Lighting.Ambient == ZERO_COLOR then
+        for k, v in pairs(savedLight) do Lighting[k] = v end
+    end
+
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf then
+        for _, k in ipairs(kf:GetChildren()) do
+            if k:IsA("Model") and k ~= LocalPlayer.Character then
+                local disp = tostring(k:GetAttribute("ActorDisplayName") or k.Name):lower()
+                if disp:find("stalker", 1, true) then
+                    for _, d in ipairs(k:GetDescendants()) do
+                        if d:IsA("BasePart") then
+                            if not HIDDEN[d.Name] then d.Transparency, d.LocalTransparencyModifier = 0, 0 end
+                        elseif d:IsA("Decal") or d:IsA("Texture") then
+                            d.Transparency = 0
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+env.__AntiNightfallCleanup = function()
+    alive = false
+    for i = #conns, 1, -1 do
+        local c = conns[i]
+        conns[i] = nil
+        if c and c.Connected then c:Disconnect() end
+    end
+    for _, fn in ipairs(restores) do pcall(fn) end
+    table.clear(restores)
+end
