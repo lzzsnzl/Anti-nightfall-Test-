@@ -1,0 +1,219 @@
+local env = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(env.__StalkerAntiNightfallCleanup) == "function" then
+	pcall(env.__StalkerAntiNightfallCleanup)
+end
+
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local clock = os.clock
+
+local alive = true
+local connections = {}
+
+local SAFE_CLOCK_TIME = 14
+local SAFE_AMBIENT = Color3.fromRGB(130, 130, 140)
+local SAFE_OUTDOOR = Color3.fromRGB(145, 145, 155)
+local SAFE_SHIFT = Color3.fromRGB(0, 0, 0)
+
+local function isDarkColor(c)
+	return (c.R + c.G + c.B) < 0.35
+end
+
+local savedLighting = {
+	ClockTime = Lighting.ClockTime > 2 and Lighting.ClockTime or SAFE_CLOCK_TIME,
+	Ambient = not isDarkColor(Lighting.Ambient) and Lighting.Ambient or SAFE_AMBIENT,
+	OutdoorAmbient = not isDarkColor(Lighting.OutdoorAmbient) and Lighting.OutdoorAmbient or SAFE_OUTDOOR,
+	ColorShift_Top = Lighting.ColorShift_Top,
+	ColorShift_Bottom = Lighting.ColorShift_Bottom,
+	Brightness = Lighting.Brightness >= 1 and Lighting.Brightness or 2,
+	FogEnd = Lighting.FogEnd >= 500 and Lighting.FogEnd or 100000,
+}
+
+local function isNightfallName(name)
+	local lower = string.lower(name)
+	return string.find(lower, "nightfall", 1, true) ~= nil
+		or string.find(lower, "invertedball", 1, true) ~= nil
+		or string.find(lower, "blackout", 1, true) ~= nil
+end
+
+local function neutralizeInstance(inst)
+	if not alive or not inst or not inst.Parent then
+		return
+	end
+
+	if inst:IsA("ScreenGui") then
+		if isNightfallName(inst.Name) or inst.DisplayOrder == -5 then
+			inst.Enabled = false
+		end
+		return
+	end
+
+	if inst:IsA("ColorCorrectionEffect") then
+		if isNightfallName(inst.Name) or inst.Brightness < -0.15 or inst.Saturation < -0.45 then
+			inst.Enabled = false
+		end
+		return
+	end
+
+	if inst:IsA("Atmosphere") then
+		if isNightfallName(inst.Name) or inst.Density > 0.35 then
+			inst.Density = 0
+			inst.Haze = 0
+			inst.Glare = 0
+		end
+		return
+	end
+
+	if inst:IsA("BlurEffect") then
+		if isNightfallName(inst.Name) then
+			inst.Enabled = false
+		end
+		return
+	end
+
+	if isNightfallName(inst.Name) then
+		if inst:IsA("BasePart") then
+			inst.Transparency = 1
+			inst.LocalTransparencyModifier = 1
+			inst.CastShadow = false
+		elseif inst:IsA("Model") or inst:IsA("Folder") then
+			for _, d in ipairs(inst:GetDescendants()) do
+				if d:IsA("BasePart") then
+					d.Transparency = 1
+					d.LocalTransparencyModifier = 1
+				elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Light") then
+					d.Enabled = false
+				end
+			end
+		elseif inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Light") then
+			inst.Enabled = false
+		end
+	end
+end
+
+local function restoreLighting()
+	if not alive then
+		return
+	end
+	if Lighting.ClockTime < 2 or Lighting.ClockTime > 22 then
+		Lighting.ClockTime = savedLighting.ClockTime
+	end
+	if isDarkColor(Lighting.Ambient) then
+		Lighting.Ambient = savedLighting.Ambient
+	end
+	if isDarkColor(Lighting.OutdoorAmbient) then
+		Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient
+	end
+	if Lighting.Brightness < 0.8 then
+		Lighting.Brightness = savedLighting.Brightness
+	end
+	if Lighting.FogEnd < 300 then
+		Lighting.FogEnd = savedLighting.FogEnd
+	end
+	if Lighting.ColorShift_Top == SAFE_SHIFT and savedLighting.ColorShift_Top ~= SAFE_SHIFT then
+		Lighting.ColorShift_Top = savedLighting.ColorShift_Top
+	end
+	if Lighting.ColorShift_Bottom == SAFE_SHIFT and savedLighting.ColorShift_Bottom ~= SAFE_SHIFT then
+		Lighting.ColorShift_Bottom = savedLighting.ColorShift_Bottom
+	end
+
+	for _, child in ipairs(Lighting:GetChildren()) do
+		neutralizeInstance(child)
+	end
+end
+
+local function restoreHiddenObject(inst)
+	if not alive or not inst then
+		return
+	end
+	pcall(CollectionService.RemoveTag, CollectionService, inst, "HiddenInNightfall")
+	if inst:IsA("BasePart") then
+		inst.LocalTransparencyModifier = 0
+	elseif inst:IsA("Model") then
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("BasePart") then
+				d.LocalTransparencyModifier = 0
+			end
+		end
+	end
+end
+
+local function bindContainer(container)
+	if not container then
+		return
+	end
+	for _, child in ipairs(container:GetChildren()) do
+		neutralizeInstance(child)
+	end
+	connections[#connections + 1] = container.ChildAdded:Connect(function(child)
+		task.defer(neutralizeInstance, child)
+	end)
+end
+
+restoreLighting()
+bindContainer(Lighting)
+bindContainer(Workspace)
+bindContainer(Workspace.CurrentCamera)
+
+local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+if playerGui then
+	bindContainer(playerGui)
+end
+
+connections[#connections + 1] = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	if alive and Workspace.CurrentCamera then
+		bindContainer(Workspace.CurrentCamera)
+	end
+end)
+
+for _, inst in ipairs(CollectionService:GetTagged("HiddenInNightfall")) do
+	restoreHiddenObject(inst)
+end
+
+connections[#connections + 1] = CollectionService:GetInstanceAddedSignal("HiddenInNightfall"):Connect(function(inst)
+	task.defer(restoreHiddenObject, inst)
+end)
+
+local nextCheckAt = 0
+connections[#connections + 1] = RunService.Heartbeat:Connect(function()
+	if not alive then
+		return
+	end
+	local now = clock()
+	if now < nextCheckAt then
+		return
+	end
+	nextCheckAt = now + 0.15
+
+	restoreLighting()
+
+	local cam = Workspace.CurrentCamera
+	if cam then
+		for _, child in ipairs(cam:GetChildren()) do
+			if isNightfallName(child.Name) then
+				neutralizeInstance(child)
+			end
+		end
+	end
+
+	if playerGui then
+		for _, gui in ipairs(playerGui:GetChildren()) do
+			if gui:IsA("ScreenGui") and gui.Enabled and (isNightfallName(gui.Name) or gui.DisplayOrder == -5) then
+				gui.Enabled = false
+			end
+		end
+	end
+end)
+
+env.__StalkerAntiNightfallCleanup = function()
+	alive = false
+	for _, conn in ipairs(connections) do
+		pcall(conn.Disconnect, conn)
+	end
+	table.clear(connections)
+end
